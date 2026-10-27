@@ -504,13 +504,32 @@ async function speakAI(text, chef, lang){
 // ─── RECIPE CARD (interactive: ingredient checklist, steps with photos) ──────
 const CARD_RULE = `FORMATO DE RECEITA: quando o usuário pedir uma receita ou disser que quer fazer um prato (e você ainda não mandou o cartão desse prato nesta conversa), responda com um CARTÃO DE RECEITA completo, como visão geral, dentro das tags <recipe> e </recipe>, contendo APENAS JSON válido neste formato:
 <recipe>{"title":"Macarrão cremoso com camarão","emoji":"🍤","intro":"1-2 frases animadas apresentando o prato","servings":"4 pessoas","time":"35-40 min","tags":["Cremosidade intensa"],"ingredients":[{"name":"500 g de macarrão","note":"tagliatelle ou fettuccine"}],"steps":[{"title":"Tempere os camarões","text":"instrução clara com fogo de 1 a 9, tempo e °C quando fizer sentido","minutes":0,"img":"short English description of a realistic food photo for this step"}],"tips":[{"title":"A água do macarrão é indispensável","text":"por quê, em 1-2 frases"}],"question":"pergunta final ao usuário (ex.: se tem os ingredientes, quantas pessoas, tipo de macarrão)"}</recipe>
-Regras do cartão: em cada passo, "minutes" = tempo em minutos que precisa ser cronometrado (cozinhar, assar, reduzir, descansar, marinar), ou 0 se não tiver; 4 a 8 passos; ingredientes com quantidades; adapte à dieta, ao equipamento e ao gosto do usuário; use nomes de ingredientes do país do usuário quando souber. MANDE UM NOVO CARTÃO COMPLETO (com tudo recalculado e a lista de ingredientes nova) sempre que o usuário: informar um número de pessoas diferente do cartão, pedir para ajustar quantidades, trocar ingredientes ou mudar a receita (ex.: deixar mais cremoso), ou pedir para repassar/rever/mostrar de novo a receita OU a lista de ingredientes (ex.: "vamos repassar a lista de ingredientes"). Nesse caso o cartão novo vem com a lista inteira para ele marcar de novo, e o "intro" diz que é a lista repassada. Escreva no "intro" o que mudou. Durante o preparo (depois que ele começou a cozinhar), guie uma ou duas etapas por vez, em texto normal. Para conversas que não são pedido de receita, responda em texto normal, sem tags.`;
+Regras do cartão: em cada passo, "minutes" = tempo em minutos que precisa ser cronometrado (cozinhar, assar, reduzir, descansar, marinar), ou 0 se não tiver; 4 a 8 passos; ingredientes com quantidades; adapte à dieta, ao equipamento e ao gosto do usuário; use nomes de ingredientes do país do usuário quando souber. MANDE UM NOVO CARTÃO COMPLETO (com tudo recalculado e a lista de ingredientes nova) sempre que o usuário: informar um número de pessoas diferente do cartão, pedir para ajustar quantidades, trocar ingredientes ou mudar a receita (ex.: deixar mais cremoso), ou pedir para repassar/rever/mostrar de novo a receita OU a lista de ingredientes (ex.: "vamos repassar a lista de ingredientes"). Nesse caso o cartão novo vem com a lista inteira para ele marcar de novo, e o "intro" diz que é a lista repassada. Escreva no "intro" o que mudou. Durante o preparo (depois que ele começou a cozinhar), guie uma ou duas etapas por vez, em texto normal. Para conversas que não são pedido de receita, responda em texto normal, sem tags. IMPORTANTE: NUNCA escreva o JSON da receita solto no texto; ele SEMPRE vai dentro de <recipe>…</recipe> (o app transforma isso no cartão bonito). Nas mensagens anteriores, "[Cartão de receita enviado]" é só um resumo do cartão que você mandou.`;
 
+// Finds the recipe JSON even when the chef forgets the <recipe> tags or wraps it in ```json.
+const findCardJSON = (text)=>{
+  text = String(text);
+  const tag = text.match(/<recipe>([\s\S]*?)<\/recipe>/i);
+  if(tag) return {raw:tag[1], start:tag.index, end:tag.index+tag[0].length};
+  const st = text.search(/(<recipe>\s*)?(```(?:json)?\s*)?\{\s*"title"\s*:/i);
+  if(st<0) return null;
+  const open = text.indexOf("{", st);
+  let depth=0, inStr=false, esc=false;
+  for(let i=open;i<text.length;i++){
+    const ch=text[i];
+    if(inStr){ if(esc) esc=false; else if(ch==="\\") esc=true; else if(ch==='"') inStr=false; continue; }
+    if(ch==='"') inStr=true; else if(ch==="{") depth++; else if(ch==="}"){ depth--; if(depth===0){
+      let end=i+1; const tail=text.slice(end).match(/^\s*```|^\s*<\/recipe>/); if(tail) end+=tail[0].length;
+      return {raw:text.slice(open,i+1), start:st, end}; } }
+  }
+  return {raw:null, start:st, end:text.length, truncated:true};
+};
+const looksLikeCard = (text)=>{ const f=findCardJSON(text); return !!f; };
 const parseCard = (text)=>{
-  const m = String(text).match(/<recipe>([\s\S]*?)<\/recipe>/i);
-  if(!m) return null;
+  const m = findCardJSON(text);
+  if(!m||!m.raw) return null;
   try{
-    const raw = m[1].replace(/```json|```/g,"");
+    const raw = m.raw.replace(/```json|```/g,"");
     const c = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}")+1));
     if(!c||!c.title||!Array.isArray(c.steps)) return null;
     return {
@@ -522,7 +541,7 @@ const parseCard = (text)=>{
       tips:(c.tips||[]).map(x=>typeof x==="string"?{title:x,text:""}:{title:String(x.title||""),text:String(x.text||"")}),
       question:String(c.question||""),
       have:[], done:[], photos:{}, hero:null,
-      before: String(text).slice(0, m.index).trim(), after: String(text).slice(m.index+m[0].length).trim(),
+      before: String(text).slice(0, m.start).trim(), after: String(text).slice(m.end).trim(),
     };
   }catch{ return null; }
 };
@@ -1047,7 +1066,15 @@ function Chat({ chef, lang, prefs, voice, voiceCmd, seed, go, startTimer }) {
   const sysExtra = `\n\n${CHEF_RULES}\n\nPersonalidade: ${p.personality}\nNível do usuário: ${prefs.level}. Equipamento preferido: ${prefs.appliance}. Dieta: ${prefs.diet}.\nGosto pessoal do usuário: ${prefs.taste||DEFAULT_TASTE}`;
 
   const saved0 = useRef(loadJSON(CHAT_LS, null)).current;
-  const [msgs, setMsgs] = useState(()=> saved0&&Array.isArray(saved0.msgs)&&saved0.msgs.length ? saved0.msgs : [{role:"chef",text:L.greeting}]);
+  const [msgs, setMsgs] = useState(()=>{
+    if(!(saved0&&Array.isArray(saved0.msgs)&&saved0.msgs.length)) return [{role:"chef",text:L.greeting}];
+    // repair older replies where the recipe JSON came out as plain text
+    return saved0.msgs.flatMap(m=>{
+      if(m.role!=="chef"||m.card||!m.text||!/"title"\s*:/.test(m.text)) return [m];
+      const c = parseCard(m.text); if(!c) return [m];
+      return [...(c.before?[{role:"chef",text:c.before}]:[]),{role:"chef",text:"",card:c},...(c.after?[{role:"chef",text:c.after}]:[])];
+    });
+  });
   const [savingRecipe, setSavingRecipe] = useState(false);
   const [showTimer, setShowTimer] = useState(false);
   const [input, setInput] = useState("");
@@ -1184,8 +1211,17 @@ Responda APENAS com um objeto JSON, sem texto extra:
     const userText = photoNote + (msg || "O que você vê nessas fotos? O que dá para fazer / como está?");
     const turns=[rulesTurn(),...recentHist(),{role:"user",content:viaVoice?userText+VOICE_RULE:userText}];
     try{
-      const {text} = await askAI(turns,{cache:false,maxTokens:3500,images:n?photos.map(x=>x.file):undefined});
-      const card = parseCard(text);
+      let {text} = await askAI(turns,{cache:false,maxTokens:5000,images:n?photos.map(x=>x.file):undefined});
+      let card = parseCard(text);
+      if(!card && looksLikeCard(text)){
+        // the card came broken (cut off or without tags) → ask once more, card only
+        try{
+          const again = await askAI([...turns,{role:"assistant",content:"(cartão incompleto)"},{role:"user",content:"Seu cartão de receita veio cortado ou fora do formato. Mande de novo o cartão COMPLETO, só ele, dentro de <recipe> e </recipe>, com JSON válido e textos curtos."}],{cache:false,maxTokens:6000});
+          const c2 = parseCard(again.text);
+          if(c2){ const before=(findCardJSON(text)||{start:0}).start; c2.before=String(text).slice(0,before).trim(); c2.after=""; card=c2; }
+        }catch{}
+        if(!card){ const f=findCardJSON(text); text = String(text).slice(0,f.start).trim()+"\n\nO cartão da receita não carregou direito. Me peça: \"mostra a receita de novo\". 🙏"; }
+      }
       if(card){
         setMsgs(m=>[...m,...(card.before?[{role:"chef",text:card.before}]:[]),{role:"chef",text:"",card},...(card.after?[{role:"chef",text:card.after}]:[])]);
         setHist(h=>[...h,{role:"user",content:(n?`[Enviei ${n} foto${n>1?"s":""}] `:"")+(msg||"")},{role:"assistant",content:cardAsText(card)}]);
