@@ -279,6 +279,11 @@ function Home({ go, chef, lang, onFeedback }) {
         <div className="hero-t">{p.emoji} {L.heroTitle}</div>
         <div className="hero-s">{L.heroSub}</div>
       </button>
+      {LS.get("echefe_seen_new")!=="plan1"&&<button onClick={()=>{ LS.set("echefe_seen_new","plan1"); go("week"); }} style={{display:"flex",alignItems:"center",gap:12,width:"calc(100% - 32px)",margin:"0 16px 14px",padding:"14px",background:"linear-gradient(135deg,rgba(0,200,100,.16),rgba(255,184,0,.1))",border:"1px solid rgba(0,200,100,.45)",borderRadius:16,color:T.cream,textAlign:"left",cursor:"pointer",fontFamily:"inherit"}}>
+        <span style={{fontSize:30}}>🆕</span>
+        <span style={{flex:1}}><b style={{fontSize:15}}>Novo: Plano da semana</b><br/><span style={{fontSize:12,color:T.textSub}}>Escolha os pratos e receba a lista de compras com o custo no seu mercado</span></span>
+        <span style={{fontSize:13,fontWeight:700,color:T.green}}>Abrir ›</span>
+      </button>}
       <div className="qg">
         {[["📷","Foto","Analise ingredientes","chat"],["📅",L.week,"Plano + lista + custo","week"],["🛒",L.shop,"Lista de compras","shop"],["⭐",L.recipes||"Receitas","Minhas receitas salvas","recipes"]].map(([e,t,s,sc])=>(
           <button key={sc} className="qb" onClick={()=>go(sc)}>
@@ -310,6 +315,7 @@ function Home({ go, chef, lang, onFeedback }) {
 
 // ─── AI (direct Anthropic API with the user's own key) ───────────────────────
 const VOICE_LANG = {pt:"pt-BR",en:"en-US",de:"de-DE",es:"es-ES",fr:"fr-FR",tr:"tr-TR",it:"it-IT"};
+const APP_VERSION = 16;
 const LS = {
   get:(k)=>{ try{ return localStorage.getItem(k)||""; }catch{ return ""; } },
   set:(k,v)=>{ try{ v?localStorage.setItem(k,v):localStorage.removeItem(k); }catch{} },
@@ -1853,6 +1859,7 @@ function Profile({ chef, setChef, lang, setLang, prefs, setPrefs, voice, onFeedb
   return (
     <div className="screen">
       <div className="hdr"><div className="logo" style={{fontSize:22}}>{L.profile}</div></div>
+      <div style={{fontSize:11,color:T.muted,textAlign:"center",margin:"-6px 0 10px"}}>eChefe · versão {APP_VERSION}</div>
       <InviteCard/>
       {inviteCode()&&workerURL() && <button className="bp" style={{width:"100%",margin:"0 0 12px"}} onClick={onFeedback}>💬 Enviar feedback / sugestão</button>}
       {inviteCode() ? (
