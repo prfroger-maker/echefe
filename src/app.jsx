@@ -280,7 +280,7 @@ function Home({ go, chef, lang, onFeedback }) {
         <div className="hero-s">{L.heroSub}</div>
       </button>
       <div className="qg">
-        {[["📷","Foto","Analise ingredientes","chat"],["📅",L.week,"Cardápio completo","week"],["🛒",L.shop,"Lista de compras","shop"],["⭐",L.recipes||"Receitas","Minhas receitas salvas","recipes"]].map(([e,t,s,sc])=>(
+        {[["📷","Foto","Analise ingredientes","chat"],["📅",L.week,"Plano + lista + custo","week"],["🛒",L.shop,"Lista de compras","shop"],["⭐",L.recipes||"Receitas","Minhas receitas salvas","recipes"]].map(([e,t,s,sc])=>(
           <button key={sc} className="qb" onClick={()=>go(sc)}>
             <span className="qi">{e}</span><div className="qt">{t}</div><div className="qs">{s}</div>
           </button>
@@ -1475,42 +1475,299 @@ ${convo}`,{cache:false,maxTokens:6000},true);
 }
 
 // ─── WEEK ─────────────────────────────────────────────────────────────────────
-function Week({ lang, prefs }) {
+// ─── WEEK PLANNER (quiz → choose meals → plan + shopping list with cost) ─────
+const PLAN_LS = "echefe_plan", SHOP_LS = "echefe_shop";
+const PL_DAYS = ["Segunda","Terça","Quarta","Quinta","Sexta","Sábado","Domingo"];
+const PL_D1 = ["S","T","Q","Q","S","S","D"];
+const PL_STORES = [["Lidl","🟡"],["Aldi","🔵"],["Rewe","🔴"],["Edeka","🟨"],["Kaufland","🟥"],["Netto","🟧"],["Penny","🟥"],["Outro","🛒"]];
+const PL_PROT = [["Carne bovina","🥩"],["Frango","🍗"],["Carne suína","🥓"],["Peixe","🐟"],["Frutos do mar","🦐"],["Ovos","🥚"],["Leguminosas / tofu","🫘"]];
+const PL_DIET = [["Nenhuma","🚫"],["Vegetariano","🥕"],["Vegano","🥑"],["Pescetariano","🐟"],["Sem lactose","🥛"],["Sem glúten","🌾"]];
+const PL_APPL = [["Fogão","🔥"],["Forno","♨️"],["Airfryer","🍟"],["Micro-ondas","📡"],["Panela de pressão","🥘"],["Panela elétrica de arroz","🍚"],["Panela de cozimento lento","🍲"],["Liquidificador","🥤"],["Processador","🔪"],["Chaleira elétrica","🫖"]];
+const PL_PRESETS = [
+  ["Semana de trabalho","Almoço e jantar, seg–sex","🍱",[1,1,1,1,1,0,0],[1,1,1,1,1,0,0]],
+  ["Marmitas para o trabalho","Almoço, seg–sex","🥡",[1,1,1,1,1,0,0],[0,0,0,0,0,0,0]],
+  ["Só jantares","Jantar, todos os dias","🍝",[0,0,0,0,0,0,0],[1,1,1,1,1,1,1]],
+  ["Tudo","Almoço e jantar, todos os dias","🍽️",[1,1,1,1,1,1,1],[1,1,1,1,1,1,1]],
+];
+const PL_CATS = ["🥦 Hortifruti","🥩 Carnes e peixes","🧀 Laticínios e ovos","🍞 Padaria","🌾 Mercearia","🧊 Congelados","🫙 Temperos e molhos","📦 Outros"];
+const eur = (n)=>"€ "+(Math.round((Number(n)||0)*100)/100).toFixed(2).replace(".",",");
+const plSlots = (a)=>{ const s=[]; for(let d=0;d<7;d++){ if(a.lunch[d]) s.push({d,meal:"lunch"}); if(a.dinner[d]) s.push({d,meal:"dinner"}); } return s; };
+
+function PlOpt({ on, emoji, label, sub, onClick }){
+  return (
+    <button onClick={onClick} style={{background:on?"rgba(255,107,0,.14)":T.card,border:`2px solid ${on?T.accent:T.border}`,borderRadius:16,padding:"14px 8px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:6,color:T.cream,fontFamily:"'DM Sans',sans-serif",transition:".15s",minHeight:96,justifyContent:"center"}}>
+      <span style={{fontSize:32,lineHeight:1}}>{emoji}</span>
+      <span style={{fontSize:13,fontWeight:600,textAlign:"center",lineHeight:1.2}}>{label}</span>
+      {sub&&<span style={{fontSize:11,color:T.muted,textAlign:"center"}}>{sub}</span>}
+    </button>
+  );
+}
+
+function Planner({ lang, prefs, go, onCook }){
   const L = LANGS[lang];
-  const [plan, setPlan] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const saved = useRef(loadJSON(PLAN_LS, null)).current || {};
+  const defAppl = PL_APPL.filter(([n])=>String(prefs.appliance||"").toLowerCase().includes(n.toLowerCase())).map(([n])=>n);
+  const [ans, setAns] = useState(saved.answers || {store:"Lidl",storeOther:"",budget:100,people:2,lunch:[1,1,1,1,1,0,0],dinner:[1,1,1,1,1,0,0],prot:["Frango","Carne bovina"],diet:["Nenhuma"],appl:defAppl.length?defAppl:["Fogão","Forno"]});
+  const [stage, setStage] = useState(saved.stage || (saved.answers?"intro":"quiz"));
+  const [q, setQ] = useState(0);
+  const [cands, setCands] = useState(saved.cands || []);
+  const [ci, setCi] = useState(saved.ci || 0);
+  const [chosen, setChosen] = useState(saved.chosen || []);
+  const [plan, setPlan] = useState(saved.plan || null);
+  const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
-  const generate = async()=>{
-    setLoading(true);
+  const [pics, setPics] = useState({});
+  const touch = useRef(null);
+  useEffect(()=>{ saveJSON(PLAN_LS,{answers:ans,stage,cands,ci,chosen,plan}); },[ans,stage,cands,ci,chosen,plan]);
+
+  const slots = plSlots(ans);
+  const need = slots.length;
+  const store = ans.store==="Outro" ? (ans.storeOther||"supermercado") : ans.store;
+  const set = (k,v)=>setAns(a=>({...a,[k]:v}));
+  const toggleIn = (k,v)=>setAns(a=>{ const arr=a[k].includes(v)?a[k].filter(x=>x!==v):[...a[k],v]; return {...a,[k]:arr}; });
+  const toggleDiet = (v)=>setAns(a=>{ if(v==="Nenhuma") return {...a,diet:["Nenhuma"]}; let d=a.diet.filter(x=>x!=="Nenhuma"); d=d.includes(v)?d.filter(x=>x!==v):[...d,v]; return {...a,diet:d.length?d:["Nenhuma"]}; });
+  const profile = ()=>`Supermercado: ${store} (use produtos e preços típicos desse mercado na Alemanha, em euros). Orçamento da semana: ${eur(ans.budget)} para ${ans.people} pessoa(s). Proteínas preferidas: ${ans.prot.join(", ")||"qualquer"}. Restrições: ${ans.diet.join(", ")}. Eletrodomésticos disponíveis: ${ans.appl.join(", ")}. Nível na cozinha: ${prefs.level}. Culinária preferida: ${prefs.cuisine}. Gosto pessoal: ${prefs.taste||DEFAULT_TASTE}.`;
+
+  // images for the swipe cards (only when the app can make photos)
+  useEffect(()=>{
+    if(stage!=="pick"||!canImages()) return;
+    [ci,ci+1].forEach(i=>{ const c=cands[i]; if(!c||pics[i]!==undefined) return;
+      setPics(p=>({...p,[i]:null}));
+      genImage(`${c.name}, ${c.img||""}, plated home-cooked meal`).then(src=>setPics(p=>({...p,[i]:src||""})));
+    });
+  },[stage,ci,cands]);
+
+  const fetchCands = async(more)=>{
+    setBusy("cands"); setErr("");
+    const per = ans.budget/Math.max(1,need*ans.people);
+    const avoid = more ? `\nNÃO repita estes pratos: ${cands.map(c=>c.name).join("; ")}.` : "";
     try{
-      const parsed=await askAI(L.system+"\n\n"+`Crie um cardápio semanal completo (segunda a domingo) com almoço e jantar para cada dia. Culinária: ${prefs.cuisine}. Dieta: ${prefs.diet}. Equipamento: ${prefs.appliance}. Nível: ${prefs.level}. Responda APENAS em JSON válido: {"days":[{"day":"Segunda","lunch":{"name":"Nome","time":"30 min","cal":"400 kcal"},"dinner":{"name":"Nome","time":"20 min","cal":"300 kcal"}}]}`,{cache:false},true);
-      if(Array.isArray(parsed&&parsed.days)&&parsed.days.length) { setPlan(parsed.days); setErr(""); }
-      else setErr(AI_ERR("invalid_json"));
+      const r = await askAI(L.system+"\n\n"+`Monte opções de refeições para o plano da semana. ${profile()}
+São ${need} refeições na semana (${slots.filter(s=>s.meal==="lunch").length} almoços e ${slots.filter(s=>s.meal==="dinner").length} jantares). Custo alvo: cerca de ${eur(per)} por porção (pode variar, mas o total tem que caber no orçamento).
+Sugira ${Math.min(20,need+6)} pratos variados, práticos, de casa, que usem ingredientes em comum (para economizar) e os eletrodomésticos disponíveis.${avoid}
+Responda APENAS em JSON válido: {"meals":[{"name":"Nome do prato em português","emoji":"🍗","desc":"1 frase curta e apetitosa","protein":"Frango","time":"30 min","kcal":520,"cost":2.4,"for":"almoço|jantar|ambos","img":"short English description of the dish photo"}]} — "cost" = custo estimado POR PORÇÃO em euros, no ${store}.`,{cache:false,maxTokens:4500},true);
+      const list = (r&&Array.isArray(r.meals)?r.meals:[]).filter(m=>m&&m.name).map(m=>({name:String(m.name),emoji:String(m.emoji||"🍽️"),desc:String(m.desc||""),protein:String(m.protein||""),time:String(m.time||""),kcal:Math.round(Number(m.kcal)||0),cost:Math.max(0,Number(m.cost)||0),for:String(m.for||"ambos"),img:String(m.img||"")}));
+      if(!list.length) throw {code:"invalid_json"};
+      if(more){ setCands(c=>[...c,...list]); }
+      else { setCands(list); setCi(0); setChosen([]); setPics({}); }
+      setStage("pick");
     }catch(e){ setErr(AI_ERR(e&&e.code)); }
-    setLoading(false);
+    setBusy("");
   };
-  const FALLBACK=[
-    {day:L.days[0],lunch:{name:"Frango grelhado com arroz",time:"35 min",cal:"480 kcal"},dinner:{name:"Sopa de legumes",time:"25 min",cal:"280 kcal"}},
-    {day:L.days[1],lunch:{name:"Macarrão ao molho",time:"30 min",cal:"520 kcal"},dinner:{name:"Salada com atum",time:"10 min",cal:"240 kcal"}},
-    {day:L.days[2],lunch:{name:"Arroz frito na airfryer",time:"25 min",cal:"420 kcal"},dinner:{name:"Omelete de legumes",time:"15 min",cal:"290 kcal"}},
-    {day:L.days[3],lunch:{name:"Feijão com couve",time:"40 min",cal:"510 kcal"},dinner:{name:"Frango ao forno",time:"35 min",cal:"380 kcal"}},
-    {day:L.days[4],lunch:{name:"Risoto especial",time:"45 min",cal:"540 kcal"},dinner:{name:"Salmão grelhado",time:"20 min",cal:"420 kcal"}},
-    {day:L.days[5],lunch:{name:"Churrasco na grelha",time:"60 min",cal:"620 kcal"},dinner:{name:"Sanduíche especial",time:"15 min",cal:"380 kcal"}},
-    {day:L.days[6],lunch:{name:"Feijoada completa",time:"90 min",cal:"680 kcal"},dinner:{name:"Caldo verde",time:"30 min",cal:"310 kcal"}},
+
+  const pick = (yes)=>{
+    const c = cands[ci]; if(!c) return;
+    const next = yes ? [...chosen,c] : chosen;
+    if(yes) setChosen(next);
+    setCi(i=>i+1);
+    if(yes && next.length>=need) build(next);
+  };
+
+  const build = async(list, sl)=>{
+    sl = sl || slots;
+    // put lunches/dinners in sensible slots: dishes marked for one meal go there first
+    const rest = [...list]; const take = (meal)=>{ const want=meal==="lunch"?"almo":"jant"; let i=rest.findIndex(m=>m.for.toLowerCase().includes(want)); if(i<0) i=rest.findIndex(m=>!/almo|jant/i.test(m.for)||/ambos/i.test(m.for)); if(i<0) i=0; return rest.splice(i,1)[0]; };
+    const days = sl.map(s=>({...s,m:take(s.meal)}));
+    setStage("build"); setBusy("build"); setErr("");
+    try{
+      const r = await askAI(L.system+"\n\n"+`Faça a LISTA DE COMPRAS da semana para estas refeições, para ${ans.people} pessoa(s), comprando no ${store} (Alemanha). ${profile()}
+Refeições: ${days.map(x=>`${PL_DAYS[x.d]} ${x.meal==="lunch"?"almoço":"jantar"}: ${x.m.name}`).join("; ")}.
+Some as quantidades dos ingredientes repetidos e use tamanhos de embalagem reais do ${store} (ex.: frango 1 kg, arroz 1 kg). Considere que a pessoa já tem sal, pimenta, óleo/azeite e açúcar: liste-os em "pantry", sem preço.
+Categorias, na ordem do mercado: ${PL_CATS.join(", ")}.
+Responda APENAS em JSON válido: {"items":[{"text":"Peito de frango 1 kg","cat":"🥩 Carnes e peixes","price":6.99,"for":"Frango teriyaki, Wrap de frango"}],"pantry":["Sal","Azeite"],"tip":"1 frase com uma dica para economizar nessa semana"} — "price" = preço estimado da embalagem em euros no ${store}.`,{cache:false,maxTokens:5000},true);
+      const items = (r&&Array.isArray(r.items)?r.items:[]).filter(x=>x&&x.text).map((x,i)=>({id:Date.now()+i,text:String(x.text),cat:PL_CATS.includes(x.cat)?x.cat:(String(x.cat||"")||"📦 Outros"),price:Math.max(0,Number(x.price)||0),for:String(x.for||""),done:false}));
+      if(!items.length) throw {code:"invalid_json"};
+      const total = items.reduce((s,x)=>s+x.price,0);
+      const p = {store,people:ans.people,budget:ans.budget,days,items,total,pantry:(r.pantry||[]).map(String),tip:String(r.tip||""),created:Date.now()};
+      setPlan(p);
+      saveJSON(SHOP_LS, {items, store, total, from:"plan"});
+      setStage("ready");
+    }catch(e){ setErr(AI_ERR(e&&e.code)); setStage("pick"); }
+    setBusy("");
+  };
+
+  const swap = (idx)=>{
+    const used = new Set(plan.days.map(x=>x.m.name));
+    const alt = cands.find(c=>!used.has(c.name));
+    if(!alt){ setErr("Não tenho mais opções guardadas. Toque em “Novo plano” para gerar outras."); return; }
+    const days = plan.days.map((x,i)=>i===idx?{...x,m:alt}:x);
+    setPlan({...plan,days,dirty:true});
+  };
+
+  const cook = (x)=>onCook(`Quero fazer "${x.m.name}" (${x.m.desc}) para ${ans.people} pessoa(s) — é do meu plano da semana, ${PL_DAYS[x.d]} ${x.meal==="lunch"?"no almoço":"no jantar"}. Tenho: ${ans.appl.join(", ")}. Me mande o cartão da receita.`);
+
+  const title = (t,sub)=>(<div style={{padding:"4px 20px 14px"}}><div style={{fontFamily:"'Playfair Display',serif",fontSize:22,fontWeight:700,color:T.cream,lineHeight:1.25}}>{t}</div>{sub&&<div style={{fontSize:13,color:T.muted,marginTop:4}}>{sub}</div>}</div>);
+  const grid = {display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,padding:"0 16px"};
+
+  // ── QUIZ ──
+  const QUESTIONS = [
+    ()=>(<>{title("Em qual mercado você compra?","Os preços e embalagens da lista vão seguir esse mercado.")}
+      <div style={grid}>{PL_STORES.map(([n,e])=><PlOpt key={n} on={ans.store===n} emoji={e} label={n} onClick={()=>set("store",n)}/>)}</div>
+      {ans.store==="Outro"&&<div style={{padding:"12px 16px 0"}}><input className="ci" style={{width:"100%",borderRadius:12}} placeholder="Nome do mercado" value={ans.storeOther} onChange={e=>set("storeOther",e.target.value)}/></div>}</>),
+    ()=>(<>{title("Qual é o seu orçamento semanal?","Para as refeições do plano.")}
+      <div style={{textAlign:"center",fontSize:44,fontWeight:700,color:T.cream,margin:"18px 0 4px",fontFamily:"'DM Sans',sans-serif"}}>{eur(ans.budget).replace(",00","")}</div>
+      <div style={{textAlign:"center",fontSize:12,color:T.muted}}>por semana</div>
+      <div style={{padding:"22px 24px"}}><input type="range" min="20" max="300" step="5" value={ans.budget} onChange={e=>set("budget",Number(e.target.value))} style={{width:"100%",accentColor:T.accent}}/>
+        <div style={{display:"flex",justifyContent:"space-between",fontSize:11,color:T.muted}}><span>€ 20</span><span>€ 300</span></div></div>
+      {title("Para quantas pessoas?")}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:24}}>
+        <button className="pbtn" style={{width:52,height:52,fontSize:24,color:T.cream}} onClick={()=>set("people",Math.max(1,ans.people-1))}>−</button>
+        <div style={{fontSize:34,fontWeight:700,color:T.cream,minWidth:40,textAlign:"center"}}>{ans.people}</div>
+        <button className="pbtn" style={{width:52,height:52,fontSize:24,color:T.cream}} onClick={()=>set("people",Math.min(10,ans.people+1))}>+</button>
+      </div></>),
+    ()=>(<>{title("Quando você vai comer?","Escolha o mais parecido e toque nas bolinhas para ajustar.")}
+      <div style={{display:"flex",flexDirection:"column",gap:8,padding:"0 16px"}}>
+        {PL_PRESETS.map(([n,s,e,lu,di])=>{ const on=String(lu)===String(ans.lunch)&&String(di)===String(ans.dinner); return (
+          <button key={n} onClick={()=>setAns(a=>({...a,lunch:[...lu],dinner:[...di]}))} style={{display:"flex",alignItems:"center",gap:12,background:on?"rgba(255,107,0,.14)":T.card,border:`2px solid ${on?T.accent:T.border}`,borderRadius:14,padding:"10px 12px",cursor:"pointer",textAlign:"left",color:T.cream,fontFamily:"'DM Sans',sans-serif"}}>
+            <span style={{fontSize:24}}>{e}</span><span style={{flex:1}}><b style={{fontSize:14}}>{n}</b><br/><span style={{fontSize:12,color:T.muted}}>{s}</span></span>{on&&<span style={{color:T.accent,fontSize:18}}>✓</span>}
+          </button>);})}
+      </div>
+      <div className="card" style={{marginTop:14}}>
+        <div style={{display:"grid",gridTemplateColumns:"60px repeat(7,1fr)",gap:6,alignItems:"center",textAlign:"center"}}>
+          <span/>{PL_D1.map((d,i)=><span key={i} style={{fontSize:12,color:T.muted}}>{d}</span>)}
+          {[["lunch","☀️ Almoço","#FFB800"],["dinner","🌙 Jantar","#7B6CFF"]].map(([k,lab,col])=>(<React.Fragment key={k}>
+            <span style={{fontSize:11,color:T.muted,textAlign:"left"}}>{lab}</span>
+            {ans[k].map((v,i)=><button key={i} aria-label={`${lab} ${PL_DAYS[i]}`} onClick={()=>setAns(a=>({...a,[k]:a[k].map((x,j)=>j===i?(x?0:1):x)}))} style={{width:28,height:28,margin:"0 auto",borderRadius:"50%",border:`2px solid ${col}`,background:v?col:"transparent",cursor:"pointer",padding:0}}/>)}
+          </React.Fragment>))}
+        </div>
+        <div style={{fontSize:12,color:T.muted,marginTop:10,textAlign:"center"}}>{need} refeições na semana</div>
+      </div></>),
+    ()=>(<>{title("Quais proteínas você prefere?","Escolha quantas quiser.")}
+      <div style={grid}>{PL_PROT.map(([n,e])=><PlOpt key={n} on={ans.prot.includes(n)} emoji={e} label={n} onClick={()=>toggleIn("prot",n)}/>)}</div></>),
+    ()=>(<>{title("Alguma restrição alimentar?")}
+      <div style={grid}>{PL_DIET.map(([n,e])=><PlOpt key={n} on={ans.diet.includes(n)} emoji={e} label={n} onClick={()=>toggleDiet(n)}/>)}</div></>),
+    ()=>(<>{title("Quais eletrodomésticos você tem?","Selecione pelo menos um.")}
+      <div style={grid}>{PL_APPL.map(([n,e])=><PlOpt key={n} on={ans.appl.includes(n)} emoji={e} label={n} onClick={()=>toggleIn("appl",n)}/>)}</div></>),
   ];
-  const data = plan||FALLBACK;
+  const canNext = [ans.store!=="Outro"||ans.storeOther.trim(), true, need>0, true, true, ans.appl.length>0][q];
+
+  if(stage==="quiz") return (
+    <div className="screen">
+      <div style={{display:"flex",alignItems:"center",gap:10,padding:"18px 16px 10px"}}>
+        <button onClick={()=>q?setQ(q-1):(saved.answers&&setStage("intro"))} style={{background:"none",border:"none",color:T.cream,fontSize:22,cursor:"pointer",opacity:q||saved.answers?1:.2}}>‹</button>
+        <div style={{flex:1,display:"flex",gap:4}}>{QUESTIONS.map((_,i)=><div key={i} style={{flex:1,height:4,borderRadius:4,background:i<=q?T.accent:T.border,transition:".3s"}}/>)}</div>
+        <div style={{fontSize:12,color:T.muted}}>{q+1}/{QUESTIONS.length}</div>
+      </div>
+      <div key={q} style={{animation:"slideUp .3s ease"}}>{QUESTIONS[q]()}</div>
+      <div style={{height:12}}/>
+      {err&&<div className="card" style={{fontSize:13,color:T.gold}}>{err}</div>}
+      <button className="bp" disabled={!canNext||!!busy} style={{opacity:canNext?1:.5}} onClick={()=>q<QUESTIONS.length-1?setQ(q+1):fetchCands(false)}>{busy?"⏳ Buscando receitas que você vai adorar...":q<QUESTIONS.length-1?"Continuar":"✨ Montar meu plano"}</button>
+      <div style={{height:8}}/>
+    </div>
+  );
+
+  if(stage==="intro") return (
+    <div className="screen">
+      <div className="hdr"><div className="logo" style={{fontSize:22}}>{L.weekPlan||"Plano da semana"}</div><div className="sub">{store} · {eur(ans.budget)} · {ans.people} pessoa(s) · {need} refeições</div></div>
+      <div className="card" style={{fontSize:14,color:T.cream,lineHeight:1.5}}>Vou sugerir pratos para a sua semana. Você escolhe os que quer, e eu monto o plano com a lista de compras e o custo estimado no {store}. 🛒</div>
+      {err&&<div className="card" style={{fontSize:13,color:T.gold}}>{err}</div>}
+      <button className="bp" onClick={()=>fetchCands(false)} disabled={!!busy}>{busy?"⏳ Buscando receitas que você vai adorar...":"✨ Novo plano da semana"}</button>
+      <button className="bs" onClick={()=>{ setQ(0); setStage("quiz"); }}>Mudar minhas respostas</button>
+      {plan&&<button className="bs" onClick={()=>setStage("ready")}>Ver o plano atual</button>}
+    </div>
+  );
+
+  if(stage==="pick"||stage==="build"){
+    const c = cands[ci];
+    const spent = chosen.reduce((s,m)=>s+m.cost*ans.people,0);
+    const pct = Math.min(100, spent/ans.budget*100);
+    const onEnd = (e)=>{ const t0=touch.current; touch.current=null; if(!t0||!c) return; const dx=e.changedTouches[0].clientX-t0; if(Math.abs(dx)>70) pick(dx>0); };
+    return (
+      <div className="screen">
+        <div style={{padding:"16px 16px 8px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline"}}>
+            <div style={{fontSize:17,fontWeight:700,color:T.cream}}>Escolha suas refeições</div>
+            <div style={{fontSize:13,color:T.muted}}>{chosen.length} de {need}</div>
+          </div>
+          <div style={{display:"flex",gap:3,marginTop:8}}>{Array.from({length:need}).map((_,i)=><div key={i} style={{flex:1,height:4,borderRadius:4,background:i<chosen.length?T.accent:T.border}}/>)}</div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:T.muted,marginTop:8}}><span>{eur(spent)} de {eur(ans.budget)}</span><span>Restam {eur(Math.max(0,ans.budget-spent))}</span></div>
+          <div style={{background:T.border,borderRadius:6,height:5,overflow:"hidden",marginTop:4}}><div style={{width:pct+"%",height:"100%",background:pct>100?"#E74C3C":`linear-gradient(90deg,${T.green},${T.gold})`,transition:"width .3s"}}/></div>
+        </div>
+        {stage==="build" ? (
+          <div style={{textAlign:"center",padding:"60px 24px",color:T.cream}}>
+            <div style={{fontSize:54}}>🛒</div>
+            <div style={{fontSize:17,fontWeight:700,marginTop:12}}>Montando seu plano e a lista de compras do {store}...</div>
+            <div className="typing" style={{justifyContent:"center",marginTop:16}}><div className="dot"/><div className="dot"/><div className="dot"/></div>
+          </div>
+        ) : c ? (
+          <div key={ci} onTouchStart={e=>{touch.current=e.touches[0].clientX;}} onTouchEnd={onEnd} style={{margin:"8px 16px 0",background:T.card,border:`1px solid ${T.border}`,borderRadius:20,overflow:"hidden",animation:"slideUp .3s ease"}}>
+            {canImages() ? (pics[ci] ? <img src={pics[ci]} alt="" style={{width:"100%",height:230,objectFit:"cover",display:"block"}}/>
+              : <div style={{height:230,display:"flex",alignItems:"center",justifyContent:"center",fontSize:80,background:"linear-gradient(135deg,rgba(255,107,0,.18),rgba(255,184,0,.08))"}}>{c.emoji}</div>)
+              : <div style={{height:150,display:"flex",alignItems:"center",justifyContent:"center",fontSize:80,background:"linear-gradient(135deg,rgba(255,107,0,.18),rgba(255,184,0,.08))"}}>{c.emoji}</div>}
+            <div style={{padding:16}}>
+              <div style={{fontFamily:"'Playfair Display',serif",fontSize:21,fontWeight:700,color:T.cream,lineHeight:1.25}}>{c.name}</div>
+              <div style={{fontSize:14,color:T.textSub,marginTop:6,lineHeight:1.45}}>{c.desc}</div>
+              <div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:12}}>
+                {c.time&&<span className="rtag" style={{fontSize:12}}>⏱ {c.time}</span>}
+                {c.kcal>0&&<span className="rtag" style={{fontSize:12}}>🔥 {c.kcal} kcal</span>}
+                {c.protein&&<span className="rtag" style={{fontSize:12}}>{c.protein}</span>}
+                <span className="rtag" style={{fontSize:12,background:"rgba(0,200,100,.12)",color:T.green}}>{eur(c.cost)} / porção</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="card" style={{marginTop:12,fontSize:14,color:T.cream,lineHeight:1.5}}>Acabaram as opções. Quer ver mais pratos{chosen.length?" ou montar o plano com o que já escolheu":""}?</div>
+        )}
+        {stage==="pick"&&(c ? (
+          <div style={{display:"flex",gap:12,padding:"16px"}}>
+            <button onClick={()=>pick(false)} style={{flex:1,background:T.card,border:`2px solid ${T.border}`,borderRadius:16,padding:"14px",color:T.cream,fontSize:16,fontWeight:700,cursor:"pointer",fontFamily:"'DM Sans',sans-serif"}}>✕ Pular</button>
+            <button onClick={()=>pick(true)} style={{flex:1,background:`linear-gradient(135deg,${T.accent},#FF3D00)`,border:"none",borderRadius:16,padding:"14px",color:"#fff",fontSize:16,fontWeight:700,cursor:"pointer",fontFamily:"'DM Sans',sans-serif"}}>♥ Quero</button>
+          </div>
+        ) : (<>
+          <button className="bp" onClick={()=>fetchCands(true)} disabled={!!busy}>{busy?"⏳ Buscando...":"Mais opções"}</button>
+          {chosen.length>0&&<button className="bs" onClick={()=>{ // shrink the week to what was chosen
+              const n=chosen.length, lu=[...ans.lunch], di=[...ans.dinner];
+              for(let d=6;d>=0;d--){ if(di[d]&&plSlots({lunch:lu,dinner:di}).length>n) di[d]=0; if(lu[d]&&plSlots({lunch:lu,dinner:di}).length>n) lu[d]=0; }
+              setAns(a=>({...a,lunch:lu,dinner:di})); build(chosen, plSlots({lunch:lu,dinner:di})); }}>Montar com {chosen.length} refeiç{chosen.length>1?"ões":"ão"}</button>}
+        </>))}
+        {stage==="pick"&&c&&<div style={{textAlign:"center",fontSize:11,color:T.muted}}>Dica: arraste o cartão para a direita (quero) ou esquerda (pular)</div>}
+        {err&&<div className="card" style={{fontSize:13,color:T.gold,marginTop:10}}>{err}</div>}
+        <div style={{height:8}}/>
+      </div>
+    );
+  }
+
+  // ── READY ──
+  if(!plan) return (<div className="screen"><button className="bp" style={{marginTop:24}} onClick={()=>setStage("intro")}>✨ Montar plano da semana</button></div>);
+  const shop = loadJSON(SHOP_LS, null);
+  const got = shop&&shop.items ? shop.items.filter(x=>x.done).length : 0;
+  const pct = Math.min(100, plan.total/plan.budget*100);
   return (
     <div className="screen">
-      <div className="hdr"><div className="logo" style={{fontSize:22}}>{L.weekPlan}</div><div className="sub">{prefs.cuisine} · {prefs.diet}</div></div>
-      {data.map((d,i)=>(
-        <div key={i} className="dc">
-          <div className="dh"><div style={{fontWeight:600,fontSize:14,color:T.cream}}>{d.day}</div><div style={{fontSize:10,color:T.accent,background:"rgba(255,107,0,.15)",padding:"2px 8px",borderRadius:10}}>{prefs.cuisine}</div></div>
-          <div className="mr"><div style={{fontSize:11,color:T.muted,minWidth:52,paddingTop:2}}>☀️ {L.lunch}</div><div><div style={{fontSize:13,color:T.cream,fontWeight:500}}>{d.lunch.name}</div><div style={{fontSize:11,color:T.muted,marginTop:2}}>{d.lunch.time} · {d.lunch.cal}</div></div></div>
-          <div className="mr"><div style={{fontSize:11,color:T.muted,minWidth:52,paddingTop:2}}>🌙 {L.dinner}</div><div><div style={{fontSize:13,color:T.cream,fontWeight:500}}>{d.dinner.name}</div><div style={{fontSize:11,color:T.muted,marginTop:2}}>{d.dinner.time} · {d.dinner.cal}</div></div></div>
-        </div>
-      ))}
+      <div style={{textAlign:"center",padding:"22px 20px 8px"}}>
+        <div style={{fontSize:40}}>🎉</div>
+        <div style={{fontFamily:"'Playfair Display',serif",fontSize:22,fontWeight:700,color:T.cream}}>Seu plano está pronto!</div>
+        <div style={{display:"inline-block",marginTop:8,background:"rgba(0,200,100,.15)",color:T.green,border:"1px solid rgba(0,200,100,.4)",borderRadius:20,padding:"4px 12px",fontSize:12,fontWeight:700}}>🛒 Planejado para {plan.store}</div>
+      </div>
+      <div className="card">
+        <div style={{fontSize:12,color:T.muted}}>Custo estimado</div>
+        <div style={{display:"flex",alignItems:"baseline",gap:8,marginTop:2}}><span style={{fontSize:28,fontWeight:700,color:T.cream}}>{eur(plan.total)}</span><span style={{fontSize:13,color:T.muted}}>de {eur(plan.budget)} de orçamento</span></div>
+        <div style={{background:T.border,borderRadius:6,height:6,overflow:"hidden",marginTop:8}}><div style={{width:pct+"%",height:"100%",background:plan.total>plan.budget?"#E74C3C":`linear-gradient(90deg,${T.green},${T.gold})`}}/></div>
+        {plan.tip&&<div style={{fontSize:12,color:T.textSub,marginTop:10,lineHeight:1.45}}>💡 {plan.tip}</div>}
+        <div style={{fontSize:10,color:T.muted,marginTop:6}}>Preços estimados pelo chef; podem variar na loja.</div>
+      </div>
+      <button className="bp" onClick={()=>go("shop")}>🛒 Lista de compras · {got}/{plan.items.length}</button>
+      {plan.dirty&&<button className="bs" onClick={()=>build(plan.days.map(x=>x.m), plan.days.map(({d,meal})=>({d,meal})))}>🔄 Atualizar a lista com as trocas</button>}
+      {PL_DAYS.map((dn,d)=>{ const meals=plan.days.map((x,i)=>({...x,i})).filter(x=>x.d===d); if(!meals.length) return null; return (
+        <div key={d} className="dc">
+          <div className="dh"><div style={{fontWeight:600,fontSize:14,color:T.cream}}>{dn}</div></div>
+          {meals.map(x=>(
+            <div key={x.i} className="mr" style={{alignItems:"center"}}>
+              <div style={{fontSize:26}}>{x.m.emoji}</div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:11,color:T.muted}}>{x.meal==="lunch"?"☀️ Almoço":"🌙 Jantar"} · {plan.people} 👤 · {eur(x.m.cost*plan.people)}</div>
+                <div style={{fontSize:14,color:T.cream,fontWeight:600,lineHeight:1.3}}>{x.m.name}</div>
+                <div style={{fontSize:11,color:T.muted,marginTop:2}}>{x.m.time}{x.m.kcal?` · ${x.m.kcal} kcal`:""}</div>
+              </div>
+              <div style={{display:"flex",flexDirection:"column",gap:6}}>
+                <button onClick={()=>cook(x)} style={{background:T.accent,border:"none",borderRadius:12,padding:"6px 10px",color:"#fff",fontSize:12,fontWeight:700,cursor:"pointer"}}>Cozinhar</button>
+                <button onClick={()=>swap(x.i)} style={{background:"transparent",border:`1px solid ${T.border}`,borderRadius:12,padding:"5px 10px",color:T.muted,fontSize:12,cursor:"pointer"}}>Trocar</button>
+              </div>
+            </div>
+          ))}
+        </div>);})}
       {err&&<div className="card" style={{fontSize:13,color:T.gold}}>{err}</div>}
-      <button className="bp" onClick={generate} disabled={loading}>{loading?"⏳ Gerando...":L.generate}</button>
+      <button className="bs" onClick={()=>setStage("intro")}>✨ Novo plano</button>
       <div style={{height:8}}/>
     </div>
   );
@@ -1519,7 +1776,9 @@ function Week({ lang, prefs }) {
 // ─── SHOP ─────────────────────────────────────────────────────────────────────
 function Shop({ lang, prefs }) {
   const L = LANGS[lang];
-  const [items, setItems] = useState([
+  const saved = useRef(loadJSON(SHOP_LS, null)).current;
+  const [meta, setMeta] = useState(()=>saved&&saved.items?{store:saved.store||"",from:saved.from||""}:{});
+  const [items, setItems] = useState(()=>saved&&Array.isArray(saved.items)?saved.items:[
     {id:1,text:"Frango (1kg)",done:false,cat:"🥩 Carnes"},
     {id:2,text:"Arroz (2kg)",done:false,cat:"🌾 Grãos"},
     {id:3,text:"Brócolis",done:true,cat:"🥦 Vegetais"},
@@ -1528,6 +1787,9 @@ function Shop({ lang, prefs }) {
     {id:6,text:"Alho",done:false,cat:"🫙 Temperos"},
     {id:7,text:"Tomate",done:false,cat:"🥦 Vegetais"},
   ]);
+  useEffect(()=>{ saveJSON(SHOP_LS,{...meta,items}); },[items,meta]);
+  const total = items.reduce((s,x)=>s+(Number(x.price)||0),0);
+  const left = items.filter(x=>!x.done).reduce((s,x)=>s+(Number(x.price)||0),0);
   const [newItem, setNewItem] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
@@ -1539,16 +1801,20 @@ function Shop({ lang, prefs }) {
     setLoading(true);
     try{
       const parsed=await askAI(L.system+"\n\n"+`Gere uma lista de compras para uma semana. Culinária: ${prefs.cuisine}. Dieta: ${prefs.diet}. Responda APENAS em JSON: {"items":[{"text":"Frango (1kg)","cat":"🥩 Carnes"}]}`,{cache:false},true);
-      if(Array.isArray(parsed&&parsed.items)&&parsed.items.length){ setItems(parsed.items.map((x,i)=>({id:i+1,text:String(x.text),done:false,cat:String(x.cat||"📦 Outros")}))); setErr(""); }
+      if(Array.isArray(parsed&&parsed.items)&&parsed.items.length){ setItems(parsed.items.map((x,i)=>({id:i+1,text:String(x.text),done:false,cat:String(x.cat||"📦 Outros")}))); setMeta({}); setErr(""); }
       else setErr(AI_ERR("invalid_json"));
     }catch(e){ setErr(AI_ERR(e&&e.code)); }
     setLoading(false);
   };
-  const cats=[...new Set(items.map(x=>x.cat))];
+  const cats=[...new Set(items.map(x=>x.cat))].sort((a,b)=>{ const ia=PL_CATS.indexOf(a), ib=PL_CATS.indexOf(b); return (ia<0?99:ia)-(ib<0?99:ib); });
   const done=items.filter(x=>x.done).length;
   return (
     <div className="screen">
-      <div className="hdr"><div className="logo" style={{fontSize:22}}>{L.shopList}</div><div className="sub">{done}/{items.length} itens</div></div>
+      <div className="hdr"><div className="logo" style={{fontSize:22}}>{L.shopList}</div><div className="sub">{done}/{items.length} itens{meta.store?` · ${meta.store}`:""}</div></div>
+      {total>0&&<div className="card" style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 16px"}}>
+        <div><div style={{fontSize:11,color:T.muted}}>Total estimado</div><div style={{fontSize:20,fontWeight:700,color:T.cream}}>{eur(total)}</div></div>
+        <div style={{textAlign:"right"}}><div style={{fontSize:11,color:T.muted}}>Falta comprar</div><div style={{fontSize:16,fontWeight:700,color:T.gold}}>{eur(left)}</div></div>
+      </div>}
       <div style={{margin:"0 16px 12px"}}><div style={{background:T.border,borderRadius:10,height:6,overflow:"hidden"}}><div style={{width:`${items.length>0?(done/items.length)*100:0}%`,height:"100%",background:`linear-gradient(90deg,${T.accent},${T.gold})`,borderRadius:10,transition:"width .3s"}}/></div></div>
       <div style={{display:"flex",gap:8,margin:"0 16px 16px"}}>
         <input className="ci" style={{borderRadius:12}} placeholder={L.addItem} value={newItem} onChange={e=>setNewItem(e.target.value)} onKeyDown={e=>e.key==="Enter"&&add()}/>
@@ -1562,7 +1828,11 @@ function Shop({ lang, prefs }) {
               <button onClick={()=>toggle(item.id)} style={{width:24,height:24,borderRadius:8,border:`2px solid ${item.done?T.accent:T.border}`,background:item.done?T.accent:"transparent",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,transition:".2s"}}>
                 {item.done&&<div style={{width:14,height:14,color:"white"}}>{IC.check}</div>}
               </button>
-              <div style={{flex:1,fontSize:14,color:item.done?T.muted:T.cream,textDecoration:item.done?"line-through":"none",transition:".2s"}}>{item.text}</div>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:14,color:item.done?T.muted:T.cream,textDecoration:item.done?"line-through":"none",transition:".2s"}}>{item.text}</div>
+                {item.for&&<div style={{fontSize:11,color:T.muted,marginTop:2,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{item.for}</div>}
+              </div>
+              {item.price>0&&<div style={{fontSize:13,color:item.done?T.muted:T.textSub,fontVariantNumeric:"tabular-nums"}}>{eur(item.price)}</div>}
               <button onClick={()=>remove(item.id)} style={{background:"none",border:"none",cursor:"pointer",color:T.muted,opacity:.6}}><div style={{width:16,height:16}}>{IC.trash}</div></button>
             </div>
           ))}
@@ -1933,7 +2203,7 @@ function App() {
       {screen==="home"   &&<Home go={setScreen} chef={chef} lang={lang} onFeedback={()=>setFbOpen(true)}/>}
       <div style={{display:screen==="chat"?"block":"none"}}><Chat key={chef+lang} chef={chef} lang={lang} prefs={prefs} voice={voice} voiceCmd={voiceCmd} seed={seed} go={setScreen} startTimer={tm.add}/></div>
       {screen==="recipes"&&<Recipes lang={lang} onCookAgain={cookAgain}/>}
-      {screen==="week"   &&<Week lang={lang} prefs={prefs}/>}
+      {screen==="week"   &&<Planner lang={lang} prefs={prefs} go={setScreen} onCook={(txt)=>{ setScreen("chat"); setSeed({text:txt,id:Date.now()}); }}/>}
       {screen==="shop"   &&<Shop lang={lang} prefs={prefs}/>}
       {screen==="profile"&&<Profile chef={chef} setChef={setChef} lang={lang} setLang={setLang} prefs={prefs} setPrefs={setPrefs} voice={voice} onFeedback={()=>setFbOpen(true)}/>}
       </div>
